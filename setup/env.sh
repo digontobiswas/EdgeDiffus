@@ -11,8 +11,9 @@ if [ -f "$EDGEDIFFUS_HOME/setup/env.local.sh" ]; then
     source "$EDGEDIFFUS_HOME/setup/env.local.sh"
 fi
 
-# ---- work area on /scratch (2 TB soft quota, files untouched for 60 days are purged)
-export EDGEDIFFUS_WORK="${EDGEDIFFUS_WORK:-/scratch/$USER/edgediffus_work}"
+# ---- work area on scratch ($SCRATCH on PARAM Shakti, e.g. /scratch/scratch26/<user>;
+#      2 TB soft quota, files untouched for 60 days are purged)
+export EDGEDIFFUS_WORK="${EDGEDIFFUS_WORK:-${SCRATCH:-/scratch/$USER}/edgediffus_work}"
 export EDGEDIFFUS_CACHE="${EDGEDIFFUS_CACHE:-$EDGEDIFFUS_WORK/cache}"
 export EDGEDIFFUS_RUNS="${EDGEDIFFUS_RUNS:-$EDGEDIFFUS_WORK/runs}"
 export TEACHER_DIR="${TEACHER_DIR:-$EDGEDIFFUS_WORK/teacher}"
@@ -23,7 +24,7 @@ export DIFFUSION_PLANNER_ROOT="${DIFFUSION_PLANNER_ROOT:-$DEPS_DIR/Diffusion-Pla
 # ---- nuPlan. If someone already has the dataset on the cluster, point
 # NUPLAN_DATA_ROOT / NUPLAN_MAPS_ROOT at it in env.local.sh, or list extra
 # places to look in NUPLAN_SEARCH_PATHS (colon separated).
-export NUPLAN_DATA_ROOT="${NUPLAN_DATA_ROOT:-/scratch/$USER/nuplan/dataset}"
+export NUPLAN_DATA_ROOT="${NUPLAN_DATA_ROOT:-${SCRATCH:-/scratch/$USER}/nuplan/dataset}"
 export NUPLAN_MAPS_ROOT="${NUPLAN_MAPS_ROOT:-$NUPLAN_DATA_ROOT/maps}"
 export NUPLAN_EXP_ROOT="${NUPLAN_EXP_ROOT:-$EDGEDIFFUS_WORK/nuplan_exp}"
 export NUPLAN_SEARCH_PATHS="${NUPLAN_SEARCH_PATHS:-}"
