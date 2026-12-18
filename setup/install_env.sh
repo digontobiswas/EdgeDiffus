@@ -7,6 +7,7 @@
 # Idempotent: re-running skips whatever is already there.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
+export UV_HTTP_TIMEOUT="${UV_HTTP_TIMEOUT:-900}"   # large wheels (torch 2.2 GB) on a slow link
 
 echo "== EdgeDiffus environment setup =="
 echo "venv:  $VENV_DIR"
@@ -50,10 +51,13 @@ uv pip install --python "$PY" torch==2.0.0 torchvision==0.15.1 --index-url https
 printf "torch==2.0.0\ntorchvision==0.15.1\n" > "$DEPS_DIR/constraints.txt"
 C=(--constraint "$DEPS_DIR/constraints.txt")
 
-# 5. nuplan-devkit requirements, minus notebook / dev-only tools
-#    (hydra-core==1.1.0rc1 is a pre-release, hence --prerelease=allow)
-grep -v -E '^(jupyter|jupyterlab|pre-commit|testbook)\b' "$NUPLAN_DEVKIT_ROOT/requirements.txt" > "$DEPS_DIR/nuplan_requirements.txt"
-uv pip install --python "$PY" --prerelease=allow "${C[@]}" -r "$DEPS_DIR/nuplan_requirements.txt"
+# 5. nuplan-devkit requirements, minus notebook / dev-only tools.
+#    hydra-core 1.1.0rc1 depends on omegaconf 2.1.0rc1, whose metadata current
+#    installers reject ("PyYAML>=5.1.*"); the 1.1.0 release (omegaconf 2.1.x) is used
+#    instead. The nuPlan simulation config composes with it unchanged (tested).
+grep -v -E '^(jupyter|jupyterlab|pre-commit|testbook)\b' "$NUPLAN_DEVKIT_ROOT/requirements.txt" \
+    | sed -e 's/^hydra-core==1\.1\.0rc1/hydra-core==1.1.0/' > "$DEPS_DIR/nuplan_requirements.txt"
+uv pip install --python "$PY" "${C[@]}" -r "$DEPS_DIR/nuplan_requirements.txt"
 uv pip install --python "$PY" --no-deps -e "$NUPLAN_DEVKIT_ROOT"
 
 # 6. teacher requirements (same pins as Diffusion-Planner/requirements_torch.txt) and the teacher package
