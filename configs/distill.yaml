@@ -1,0 +1,30 @@
+# C1: mode-preserving few-step distillation (teacher f -> student g).
+_base_: base.yaml
+
+run_name: distill_s${env:N_STEPS,2}_seed${env:SEED,0}
+
+student:
+  n_steps: ${env:N_STEPS,2}
+
+distill:
+  k: 6                    # samples per scene (paired noise)
+  batch_size: 32          # scenes per step -> 192 trajectories
+  lr: 1.0e-4
+  weight_decay: 1.0e-4
+  warmup_iters: 1000
+  max_iters: 60000
+  grad_clip: 1.0
+  ema_decay: 0.999
+  amp: false
+  traj_kind: l2           # ||g(z) - f_ODE(z)|| per point
+  ego_weight: 1.0
+  neighbor_weight: 0.5
+  lambda_ot: 0.5          # 0 for the "OT off" ablation
+  ot_eps: 0.05
+  ot_iters: 50
+  ot_on_xy_only: true
+  lambda_cons: 0.1
+  log_every: 50
+  eval_every: 2000
+  eval_batches: 25
+  save_every: 1000

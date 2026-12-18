@@ -1,0 +1,51 @@
+# Shared settings. Paths come from setup/env.sh, so the same file works for
+# every user on PARAM Shakti (and on a laptop with its own env.sh values).
+
+seed: 0
+device: cuda
+
+runtime:
+  save_every_minutes: 20                # autosave by wall-clock, besides every save_every iterations
+
+paths:
+  runs: ${env:EDGEDIFFUS_RUNS}          # one sub-folder per run
+  cache: ${env:EDGEDIFFUS_CACHE}        # preprocessed .npz scenes
+
+teacher:
+  args_file: ${env:TEACHER_DIR}/args.json
+  ckpt: ${env:TEACHER_DIR}/model.pth
+  use_ema: true
+  steps: 10                             # DPM-Solver++ steps (11 network calls)
+
+data:
+  train_dir: ${env:EDGEDIFFUS_CACHE}/train
+  train_list: ${env:EDGEDIFFUS_CACHE}/train/list.json
+  val_dir: ${env:EDGEDIFFUS_CACHE}/val14
+  val_list: ${env:EDGEDIFFUS_CACHE}/val14/list.json
+  test_dir: ${env:EDGEDIFFUS_CACHE}/test14-hard
+  test_list: ${env:EDGEDIFFUS_CACHE}/test14-hard/list.json
+  workers: ${env:DATA_WORKERS,8}         # set from the SLURM CPU count by slurm/common.sh
+  train_limit: null                     # e.g. 200000 to cap the training subset
+
+student:
+  n_steps: 2                            # N_s in {1, 2}; 4 for the ablation
+  times: null                           # null = logSNR grid; or e.g. [1.0, 0.25]
+
+safety:
+  margin: 0.5
+  ttc_min: 1.5
+  w_collision: 1.0
+  w_drivable: 1.0
+  w_ttc: 1.0
+  sharpness: 1.0
+  n_circles: 3
+  da_stride: 4
+  include_static: true
+
+eval:
+  k: 6
+  batch_size: 32
+  max_batches: null                     # null = whole split
+  cover_thr: 2.0                        # metres, best-of-K final error for coverage
+  mode_radius: 2.0                      # metres, endpoint clustering radius
+  seed: 1234

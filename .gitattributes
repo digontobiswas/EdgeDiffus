@@ -1,0 +1,6 @@
+# Edited on Windows, run on Linux: keep Unix line endings in the repository,
+# otherwise bash on PARAM Shakti fails on "\r" in .sh / .slurm files.
+* text=auto eol=lf
+*.pth binary
+*.onnx binary
+*.npz binary

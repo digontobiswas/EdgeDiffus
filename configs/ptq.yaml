@@ -1,0 +1,19 @@
+# Post-training quantisation sweep: {W8A8, W4A8, W4A4} x {naive, smoothquant, svdquant}.
+_base_: base.yaml
+
+run_name: ptq_s${env:N_STEPS,2}_seed${env:SEED,0}
+
+student_ckpt: ${env:EDGEDIFFUS_RUNS}/distill_s${env:N_STEPS,2}_seed${env:SEED,0}/best.pth
+
+ptq:
+  bits: [[8, 8], [4, 8], [4, 4]]       # [weight, activation]
+  schemes: [naive, smoothquant, svdquant]
+  calib_scenes: 512                    # 256-1024 in the proposal
+  calib_k: 4                           # samples per scene during calibration
+  calib_batch: 64
+  act_method: mse                      # absmax | percentile | mse
+  percentile: 99.99
+  smooth_alpha: 0.5
+  svd_rank: 32
+  matmul_bits: null                    # null = max(a, 8) for Q, K, V and attention probs
+  keep_fp: []                          # fnmatch patterns of layers to leave in FP16

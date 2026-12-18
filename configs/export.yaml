@@ -1,0 +1,21 @@
+# C4: ONNX export (explicit Q/DQ) and latency profiling.
+_base_: base.yaml
+
+run_name: export_s${env:N_STEPS,2}_seed${env:SEED,0}
+
+student_ckpt: ${env:EDGEDIFFUS_RUNS}/qat_s${env:N_STEPS,2}_seed${env:SEED,0}/best.pth
+
+export:
+  batch: 1                 # scenes per plan
+  k: 1                     # trajectories per plan
+  opset: 17
+  fp16: false
+
+profile:
+  warmup: 50
+  iters: 1000
+  batch: 1
+  k: 1
+  concurrent_load: false   # run a synthetic perception workload on another CUDA stream
+  load_size: 1024          # side of the matmul used as background load
+  trtexec: trtexec         # path to trtexec; skipped if not found

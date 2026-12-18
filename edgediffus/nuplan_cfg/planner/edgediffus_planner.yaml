@@ -1,0 +1,22 @@
+edgediffus_planner:
+  _target_: edgediffus.nuplan_planner.EdgeDiffusPlanner
+  _convert_: "all"
+
+  args_file: ???
+  ckpt_path: ???
+  model_kind: student        # student | teacher
+  teacher_steps: 10
+  device: cuda
+  seed: 0
+
+  past_trajectory_sampling:
+    _target_: nuplan.planning.simulation.trajectory.trajectory_sampling.TrajectorySampling
+    _convert_: "all"
+    num_poses: 20
+    time_horizon: 2
+
+  future_trajectory_sampling:
+    _target_: nuplan.planning.simulation.trajectory.trajectory_sampling.TrajectorySampling
+    _convert_: "all"
+    num_poses: 80
+    time_horizon: 8

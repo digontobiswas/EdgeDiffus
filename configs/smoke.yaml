@@ -1,0 +1,134 @@
+# Synthetic end-to-end check: tiny random teacher, generated scenes, CPU or GPU.
+# Used by slurm/00_smoke.slurm and tests; numbers from it mean nothing.
+_base_: base.yaml
+
+device: ${env:SMOKE_DEVICE,cpu}
+
+paths:
+  runs: ${env:SMOKE_DIR}/runs
+  cache: ${env:SMOKE_DIR}/cache
+
+teacher:
+  args_file: ${env:SMOKE_DIR}/teacher/args.json
+  ckpt: ${env:SMOKE_DIR}/teacher/model.pth
+  steps: 10
+
+data:
+  train_dir: ${env:SMOKE_DIR}/cache/train
+  train_list: ${env:SMOKE_DIR}/cache/train/list.json
+  val_dir: ${env:SMOKE_DIR}/cache/val
+  val_list: ${env:SMOKE_DIR}/cache/val/list.json
+  test_dir: ${env:SMOKE_DIR}/cache/val
+  test_list: ${env:SMOKE_DIR}/cache/val/list.json
+  workers: 0
+
+eval:
+  k: 3
+  batch_size: 4
+  max_batches: 2
+
+distill:
+  k: 3
+  batch_size: 4
+  lr: 1.0e-4
+  weight_decay: 0.0
+  warmup_iters: 2
+  max_iters: 4
+  grad_clip: 1.0
+  ema_decay: 0.9
+  amp: false
+  traj_kind: l2
+  ego_weight: 1.0
+  neighbor_weight: 0.5
+  lambda_ot: 0.5
+  ot_eps: 0.05
+  ot_iters: 20
+  ot_on_xy_only: true
+  lambda_cons: 0.1
+  log_every: 1
+  eval_every: 4
+  eval_batches: 1
+  save_every: 2
+
+ptq:
+  bits: [[8, 8], [4, 4]]
+  schemes: [naive, smoothquant, svdquant]
+  calib_scenes: 8
+  calib_k: 2
+  calib_batch: 4
+  act_method: mse
+  percentile: 99.99
+  smooth_alpha: 0.5
+  svd_rank: 4
+  matmul_bits: null
+  keep_fp: []
+
+mixed:
+  scheme: smoothquant
+  calib_scenes: 8
+  calib_k: 2
+  calib_batch: 4
+  sens_scenes: 4
+  sens_k: 2
+  act_method: absmax
+  smooth_alpha: 0.5
+  svd_rank: 4
+  matmul_bits: 8
+  w_choices: [4, 8, 16]
+  a_choices: [4, 8, 16]
+  resolution: 500
+  budgets:
+    - {name: bops_w4a8, kind: bops, ref_w: 4, ref_a: 8, ratio: 1.0}
+  criteria: [safety, mse]
+
+qat:
+  scheme: smoothquant
+  calib_scenes: 8
+  calib_k: 2
+  calib_batch: 4
+  act_method: absmax
+  smooth_alpha: 0.5
+  svd_rank: 4
+  matmul_bits: 8
+  learn_act_scale: true
+  k: 2
+  batch_size: 4
+  lr: 2.0e-5
+  scale_lr: 1.0e-4
+  weight_decay: 0.0
+  max_iters: 4
+  warmup_iters: 1
+  grad_clip: 1.0
+  lambda_d: 0.5
+  lambda_s: 0.05
+  ot_eps: 0.05
+  ot_iters: 20
+  traj_kind: l2
+  ego_weight: 1.0
+  neighbor_weight: 0.5
+  dagger: true
+  dagger_every: 2
+  dagger_scenes: 4
+  n_replans: 2
+  exec_steps: 10
+  buffer_size: 64
+  buffer_fraction: 0.25
+  log_every: 1
+  eval_every: 4
+  eval_batches: 1
+  save_every: 2
+
+export:
+  batch: 1
+  k: 1
+  opset: 17
+  fp16: false
+
+profile:
+  warmup: 3
+  iters: 10
+  batch: 1
+  k: 1
+  concurrent_load: false
+  load_size: 256
+  trtexec: trtexec

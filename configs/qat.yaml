@@ -1,0 +1,47 @@
+# C3: closed-loop quantisation-aware fine-tuning of the mixed-precision student.
+_base_: base.yaml
+
+run_name: qat_s${env:N_STEPS,2}_seed${env:SEED,0}
+
+student_ckpt: ${env:EDGEDIFFUS_RUNS}/distill_s${env:N_STEPS,2}_seed${env:SEED,0}/best.pth
+# Bit configuration to fine-tune: an allocation from stage C2 (json with "bits")
+# or a uniform one, e.g. "uniform:4:8".
+bits: ${env:QAT_BITS,uniform:4:8}
+
+qat:
+  scheme: smoothquant
+  calib_scenes: 512
+  calib_k: 4
+  calib_batch: 64
+  act_method: mse
+  smooth_alpha: 0.5
+  svd_rank: 32
+  matmul_bits: 8
+  learn_act_scale: true
+  k: 4
+  batch_size: 32
+  lr: 2.0e-5
+  scale_lr: 1.0e-4
+  weight_decay: 0.0
+  max_iters: 10000
+  warmup_iters: 200
+  grad_clip: 1.0
+  lambda_d: 0.5            # OT(g_q, g): stay close to the FP student's set
+  lambda_s: 0.05           # safety cost of the quantised plans
+  ot_eps: 0.05
+  ot_iters: 50
+  traj_kind: l2
+  ego_weight: 1.0
+  neighbor_weight: 0.5
+  # DAgger-style on-policy states
+  dagger: true             # false for the "rollouts off" ablation
+  dagger_every: 200        # M iterations
+  dagger_scenes: 64
+  n_replans: 3
+  exec_steps: 10           # 1 s at 10 Hz
+  buffer_size: 8192
+  buffer_fraction: 0.25    # share of each batch drawn from the buffer
+  log_every: 50
+  eval_every: 1000
+  eval_batches: 25
+  save_every: 500

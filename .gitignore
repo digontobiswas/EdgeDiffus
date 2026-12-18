@@ -1,0 +1,51 @@
+# ---------------------------------------------------------------
+# Markdown stays local until the final, reviewed release.
+# Remove these two lines only when the README is approved.
+*.md
+**/*.md
+# ---------------------------------------------------------------
+
+# Per-user / laptop path overrides
+setup/env.local.sh
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+
+# Environments
+.venv/
+venv/
+env39/
+
+# Data, checkpoints and run outputs (live on /scratch, never in git).
+# Anchored with "/" so the edgediffus/data package itself is NOT ignored.
+/data/
+/cache/
+/checkpoints/
+/outputs/
+/runs/
+/logs/
+*.pth
+*.pt
+*.ckpt
+*.onnx
+*.engine
+*.npz
+*.zip
+
+# SLURM logs
+slurm-*.out
+*.out
+*.err
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini

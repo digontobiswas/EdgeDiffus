@@ -1,0 +1,7 @@
+# Extra packages for EdgeDiffus on top of nuplan-devkit + Diffusion-Planner.
+# torch / timm / mmengine come from setup/install_env.sh (pinned to the teacher's versions).
+pyyaml
+tensorboard==2.11.2
+onnx==1.14.1
+onnxruntime==1.16.3
+pytest

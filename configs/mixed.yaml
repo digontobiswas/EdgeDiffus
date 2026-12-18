@@ -1,0 +1,28 @@
+# C2: safety-sensitivity measurement and knapsack bit allocation.
+_base_: base.yaml
+
+run_name: mixed_s${env:N_STEPS,2}_seed${env:SEED,0}
+
+student_ckpt: ${env:EDGEDIFFUS_RUNS}/distill_s${env:N_STEPS,2}_seed${env:SEED,0}/best.pth
+
+mixed:
+  scheme: smoothquant          # calibration scheme the allocation is built on
+  calib_scenes: 512
+  calib_k: 4
+  calib_batch: 64
+  sens_scenes: 256             # fixed batch (paired noise) for sensitivity
+  sens_k: 4
+  act_method: mse
+  smooth_alpha: 0.5
+  svd_rank: 32
+  matmul_bits: 8
+  w_choices: [4, 8, 16]
+  a_choices: [4, 8, 16]
+  resolution: 4000
+  # Budgets are the cost of a uniform reference configuration, so mixed
+  # precision is compared with uniform PTQ at the same cost.
+  budgets:
+    - {name: bops_w4a8, kind: bops, ref_w: 4, ref_a: 8, ratio: 1.0}
+    - {name: bops_w4a4, kind: bops, ref_w: 4, ref_a: 4, ratio: 1.0}
+    - {name: mem_w4, kind: memory, ref_w: 4, ref_a: 8, ratio: 1.0}
+  criteria: [safety, mse]
