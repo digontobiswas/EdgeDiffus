@@ -15,6 +15,18 @@ from typing import Any, Dict, Iterable, Optional
 import yaml
 
 _ENV_PATTERN = re.compile(r"\$\{env:([A-Za-z_][A-Za-z0-9_]*)(?:,([^}]*))?\}")
+# YAML 1.1 reads "1e-4" or "5e5" as strings (it wants "1.0e-4"); treat them as numbers.
+_FLOAT = re.compile(r"^[+-]?(\d+\.?\d*|\.\d+)[eE][+-]?\d+$")
+
+
+def _coerce(value: Any) -> Any:
+    if isinstance(value, str) and _FLOAT.match(value.strip()):
+        return float(value)
+    if isinstance(value, dict):
+        return {k: _coerce(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_coerce(v) for v in value]
+    return value
 
 
 class Cfg(dict):
@@ -123,7 +135,7 @@ def load_config(path: str, overrides: Optional[Iterable[str]] = None) -> Cfg:
             raise ValueError(f"Override must look like key=value, got: {item}")
         key, raw = item.split("=", 1)
         set_dotted(data, key.strip(), yaml.safe_load(raw))
-    return _wrap(_interpolate(data))
+    return _wrap(_coerce(_interpolate(data)))
 
 
 def save_config(cfg: Dict[str, Any], path: str) -> None:

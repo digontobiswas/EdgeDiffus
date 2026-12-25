@@ -65,6 +65,12 @@ _after() {
         echo "== $RUN paused. Continue with: bash slurm/ed.sh resume $RUN"
         exit 0
     }
+    # 0. health check failed: never resubmit a broken run
+    if [ -f "$RUN_DIR/.unhealthy" ]; then
+        echo "== $RUN stopped: health check failed. Reasons in $RUN_DIR/health_fail.json"
+        echo "   the last healthy checkpoint is kept; after a fix: bash slurm/ed.sh resume $RUN"
+        exit 0
+    fi
     # 1. the training loop itself saw the STOP file
     [ -f "$RUN_DIR/.paused" ] && _paused
     # 2. stopped by a signal: walltime warning, or `ed.sh stop --now` (STOP file present)

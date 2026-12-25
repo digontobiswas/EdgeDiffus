@@ -54,7 +54,7 @@ class RunControl:
         self._last_save = time.time()
         self._last_check = 0.0
         self._file_seen = False
-        for name in (".resume_needed", ".paused"):
+        for name in (".resume_needed", ".paused", ".unhealthy"):
             path = os.path.join(run_dir, name)
             if os.path.exists(path):
                 os.remove(path)
@@ -92,6 +92,20 @@ class RunControl:
         write_json({"iter": int(it), "max_iters": self.max_iters, "state": state,
                     "time": time.strftime("%Y-%m-%d %H:%M:%S"), **extra},
                    os.path.join(self.run_dir, "status.json"))
+
+    def unhealthy(self, it: int, reasons, summary=None) -> None:
+        """A health check failed: record why, mark the run, and do not resubmit.
+        The last healthy latest.pth is left as it was."""
+        from .common import write_json
+        write_json({"iter": int(it), "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    "reasons": list(reasons), "monitor": summary or {}},
+                   os.path.join(self.run_dir, "health_fail.json"))
+        open(os.path.join(self.run_dir, ".unhealthy"), "w").close()
+        self.write_status(it, "unhealthy", reasons=list(reasons))
+        print("run UNHEALTHY at iter %d, stopping (no resubmission):" % it, flush=True)
+        for r in reasons:
+            print("  - " + r, flush=True)
+        print("the last healthy checkpoint is kept; see health_fail.json", flush=True)
 
     def finish(self, it: int, **extra) -> str:
         """Writes the final state and markers; returns finished | paused | walltime."""

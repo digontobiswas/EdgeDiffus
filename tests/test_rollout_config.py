@@ -41,3 +41,10 @@ def test_config_env_and_overrides(tmp_path):
     os.environ.pop("ED_TEST_A", None)
     cfg = load_config(str(p), ["c.d=2", "e.f=[1, 2]"])
     assert cfg.a == 3 and cfg.b == "x_y" and cfg.c.d == 2 and cfg.e.f == [1, 2]
+
+
+def test_config_scientific_notation_is_a_number(tmp_path):
+    p = tmp_path / "c.yaml"
+    p.write_text("lr: 1e-4\nother: 2.0e-5\nname: e5\n")
+    cfg = load_config(str(p), ["x.lr=5e5"])
+    assert cfg.lr == 1e-4 and cfg.other == 2e-5 and cfg.x.lr == 5e5 and cfg.name == "e5"

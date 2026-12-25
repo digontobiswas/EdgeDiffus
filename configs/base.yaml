@@ -7,6 +7,20 @@ device: cuda
 runtime:
   save_every_minutes: 20                # autosave by wall-clock, besides every save_every iterations
 
+# Checked before every save and evaluation; a failing run stops (no resubmission)
+# and keeps its last healthy checkpoint. See edgediffus/health.py.
+health:
+  enabled: true
+  window: 200                 # steps per loss / gradient window
+  max_nonfinite_streak: 20    # NaN/Inf steps in a row (each one is skipped)
+  max_nonfinite_frac: 0.05    # share of NaN/Inf steps in the window
+  diverge_factor: 5.0         # window mean loss vs best window mean
+  grad_factor: 100.0          # window median grad norm vs best window median
+  min_steps: 1000             # no divergence judgement during warm-up
+  val_factor: 10.0            # val Sinkhorn vs best val Sinkhorn
+  loss_floor: 0.05            # ...but a loss below this is never "diverged"
+  val_floor: 1.0e-3           # ...and a val Sinkhorn below this never fails
+
 paths:
   runs: ${env:EDGEDIFFUS_RUNS}          # one sub-folder per run
   cache: ${env:EDGEDIFFUS_CACHE}        # preprocessed .npz scenes

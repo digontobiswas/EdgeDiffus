@@ -110,7 +110,8 @@ cmd_submit() {
     RUN="${RUN:-$(default_run)}"
     [ -z "$(active_job "$RUN")" ] || die "$RUN already has a queued/running job ($(active_job "$RUN"))"
     mkdir -p "$EDGEDIFFUS_RUNS/$RUN"
-    rm -f "$EDGEDIFFUS_RUNS/$RUN/STOP" "$EDGEDIFFUS_RUNS/$RUN/.paused" "$EDGEDIFFUS_RUNS/$RUN/.done"
+    rm -f "$EDGEDIFFUS_RUNS/$RUN/STOP" "$EDGEDIFFUS_RUNS/$RUN/.paused" "$EDGEDIFFUS_RUNS/$RUN/.done" \
+          "$EDGEDIFFUS_RUNS/$RUN/.unhealthy"
     echo 0 > "$JOBS/$RUN.crashes"
     save_env
     do_sbatch "$RUN"
@@ -121,6 +122,7 @@ _state() {   # one-word state of a run
     jid=$(active_job "$run")
     if [ -n "$jid" ]; then squeue -h -j "$jid" -o "%T" 2>/dev/null | head -1; return; fi
     if [ -f "$rd/.done" ]; then echo done; return; fi
+    if [ -f "$rd/.unhealthy" ]; then echo unhealthy; return; fi
     if [ -f "$rd/STOP" ]; then echo paused; return; fi
     if [ "$(cat "$JOBS/$run.crashes" 2>/dev/null || echo 0)" -gt "$MAX_CRASHES" ]; then echo gave-up; return; fi
     echo no-job
@@ -163,7 +165,12 @@ cmd_resume() {
     local run="${1:?run}"
     [ -f "$JOBS/$run.env" ] || die "unknown run $run (see: bash slurm/ed.sh status)"
     [ -z "$(active_job "$run")" ] || die "$run is already queued/running"
-    rm -f "$EDGEDIFFUS_RUNS/$run/STOP" "$EDGEDIFFUS_RUNS/$run/.paused" "$EDGEDIFFUS_RUNS/$run/.done"
+    if [ -f "$EDGEDIFFUS_RUNS/$run/.unhealthy" ]; then
+        echo "$run failed a health check; resuming from its last healthy checkpoint:"
+        cat "$EDGEDIFFUS_RUNS/$run/health_fail.json" 2>/dev/null || true
+    fi
+    rm -f "$EDGEDIFFUS_RUNS/$run/STOP" "$EDGEDIFFUS_RUNS/$run/.paused" "$EDGEDIFFUS_RUNS/$run/.done" \
+          "$EDGEDIFFUS_RUNS/$run/.unhealthy"
     echo 0 > "$JOBS/$run.crashes"
     do_sbatch "$run"
 }

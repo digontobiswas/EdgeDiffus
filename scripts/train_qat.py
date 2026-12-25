@@ -26,6 +26,7 @@ from edgediffus.buffer import SceneBuffer, concat_preps, slice_prep  # noqa: E40
 from edgediffus.data.dataset import prepare_batch  # noqa: E402
 from edgediffus.engine import (ego_safety_cost, evaluate_openloop, infinite, load_student, make_loader,  # noqa: E402
                                save_student, teacher_from_cfg)
+from edgediffus.health import HealthConfig, HealthMonitor  # noqa: E402
 from edgediffus.losses.distill import agent_weights, ot_loss, traj_loss  # noqa: E402
 from edgediffus.losses.safety import SafetyConfig  # noqa: E402
 from edgediffus.quant.convert import (act_quantizers, apply_bits, apply_uniform_bits, calibrate,  # noqa: E402
@@ -127,6 +128,7 @@ def main() -> None:
     data_iter, dagger_iter = infinite(train_loader), infinite(dagger_loader)
 
     start, best = 0, float("inf")
+    health = HealthMonitor(HealthConfig.from_dict(cfg.get("health")))
     latest = os.path.join(run_dir, "latest.pth")
 
     def quant_state():
@@ -139,7 +141,16 @@ def main() -> None:
     def save(path, it):
         save_student(path, model, spec, quant_state=quant_state(),
                      extra={"iter": it, "best": best, "optimizer": opt.state_dict(),
-                            "scheduler": sched.state_dict(), "bits": bits, "config": cfg.to_dict()})
+                            "scheduler": sched.state_dict(), "bits": bits, "config": cfg.to_dict(),
+                            "health": health.state_dict()})
+
+    def healthy_save(path, it):
+        """Save only a healthy state; otherwise stop the run (exit 3, no resubmission)."""
+        ok, why = health.check([model], {n: b for n, b in model.named_buffers()})
+        if not ok:
+            stop.unhealthy(it, why, health.summary())
+            sys.exit(3)
+        save(path, it)
 
     if os.path.isfile(latest):
         ck = load_checkpoint(latest)
@@ -147,6 +158,7 @@ def main() -> None:
         opt.load_state_dict(ck["optimizer"])
         sched.load_state_dict(ck["scheduler"])
         start, best = ck["iter"], ck.get("best", best)
+        health.load_state_dict(ck.get("health"))
         print(f"resumed from iter {start} (replay buffer starts empty)", flush=True)
 
     it = start
@@ -169,7 +181,8 @@ def main() -> None:
         opt.zero_grad(set_to_none=True)
         loss.backward()
         gnorm = torch.nn.utils.clip_grad_norm_(model.parameters(), qc.grad_clip)
-        opt.step()
+        if health.step_ok(float(loss), float(gnorm)):
+            opt.step()                       # a NaN/Inf step is skipped, not applied
         sched.step()
         with torch.no_grad():
             for p in scale_params:
@@ -189,10 +202,6 @@ def main() -> None:
         if it % qc.log_every == 0:
             logger.log({"iter": it, "lr": sched.get_last_lr()[0], **tracker.means()})
             tracker.reset()
-        if it % qc.save_every == 0 or stop.autosave_due():
-            save(latest, it)
-            stop.saved()
-            stop.write_status(it, "running", best=best)
         if it % qc.eval_every == 0 or it == qc.max_iters:
             metrics = evaluate_openloop(model, spec, val_loader, normalizer, device, int(cfg.eval.k), scfg,
                                         teacher=teacher, teacher_spec=tspec, max_batches=qc.eval_batches,
@@ -201,15 +210,23 @@ def main() -> None:
             metrics.update(rollout_deviation(model, val_loader, normalizer, device, max(1, qc.eval_batches // 5),
                                              int(qc.n_replans), int(qc.exec_steps)))
             logger.log({"iter": it, "split": "val", **{f"val_{k_}": v for k_, v in metrics.items()}})
+            ok, why = health.check_val(metrics)
+            if not ok:
+                stop.unhealthy(it, why, health.summary())
+                sys.exit(3)
             score = metrics.get("sinkhorn_to_ref", metrics["minADE"])
             if score < best:
                 best = score
-                save(os.path.join(run_dir, "best.pth"), it)
+                healthy_save(os.path.join(run_dir, "best.pth"), it)
                 write_json({"iter": it, **metrics}, os.path.join(run_dir, "best_val.json"))
-    save(latest, it)
+        if it % qc.save_every == 0 or stop.autosave_due():
+            healthy_save(latest, it)
+            stop.saved()
+            stop.write_status(it, "running", best=best)
+    healthy_save(latest, it)
     if not os.path.isfile(os.path.join(run_dir, "best.pth")):
-        save(os.path.join(run_dir, "best.pth"), it)
-    stop.finish(it, best=best)
+        healthy_save(os.path.join(run_dir, "best.pth"), it)
+    stop.finish(it, best=best, health=health.summary())
     print(f"done at iter {it}; best val Sinkhorn {best:.5g}", flush=True)
 
 
