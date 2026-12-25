@@ -49,7 +49,11 @@ uv pip install --python "$PY" torch==2.0.0 torchvision==0.15.1 --index-url https
 # Every later install is constrained to this torch, so nothing can silently
 # upgrade it (timm, for example, pulls the newest torchvision otherwise).
 printf "torch==2.0.0\ntorchvision==0.15.1\n" > "$DEPS_DIR/constraints.txt"
-C=(--constraint "$DEPS_DIR/constraints.txt")
+# PARAM Shakti runs CentOS 7 (glibc 2.17, gcc 4.8.5), which cannot compile modern
+# pandas/numpy/scipy/... from source. These packages must come as prebuilt wheels;
+# the resolver then picks the newest version that ships one for this system.
+ONLY_BINARY="numpy,pandas,scipy,shapely,rasterio,pyogrio,opencv-python,rtree,pyproj,fiona,matplotlib,scikit-learn,pyarrow,grpcio,psutil,aiohttp,yarl,multidict,frozenlist,pillow,lxml,ray,pyzmq,cryptography,orjson,msgpack,kiwisolver,contourpy,onnx,onnxruntime,tensorboard,protobuf,opencv-python-headless,regex,tokenizers,safetensors"
+C=(--constraint "$DEPS_DIR/constraints.txt" --only-binary "$ONLY_BINARY")
 
 # 5. nuplan-devkit requirements, minus notebook / dev-only tools.
 #    hydra-core 1.1.0rc1 depends on omegaconf 2.1.0rc1, whose metadata current
