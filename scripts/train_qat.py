@@ -24,6 +24,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from edgediffus.buffer import SceneBuffer, concat_preps, slice_prep  # noqa: E402
 from edgediffus.data.dataset import prepare_batch  # noqa: E402
+from edgediffus.losses.sinkhorn import OTConfig  # noqa: E402
 from edgediffus.engine import (ego_safety_cost, evaluate_openloop, infinite, load_student, make_loader,  # noqa: E402
                                save_student, teacher_from_cfg)
 from edgediffus.health import HealthConfig, HealthMonitor  # noqa: E402
@@ -34,16 +35,19 @@ from edgediffus.quant.convert import (act_quantizers, apply_bits, apply_uniform_
 from edgediffus.rollout import closed_loop_rollout  # noqa: E402
 from edgediffus.sampling import SamplerSpec, draw  # noqa: E402
 from edgediffus.utils.cli import RunControl, base_parser, setup  # noqa: E402
-from edgediffus.utils.common import JsonlLogger, MeanTracker, load_checkpoint, read_json, write_json  # noqa: E402
+from edgediffus.utils.common import (JsonlLogger, MeanTracker, load_checkpoint, read_json,  # noqa: E402
+                                     resume_seed, set_seed, warn_changed_settings, write_json)
 from edgediffus.utils.schedule import warmup_cosine  # noqa: E402
 
 from run_ptq import calibration_batches, make_run_fn  # noqa: E402
 
 
-def apply_bit_spec(model, spec_str: str, matmul_bits: int):
+def apply_bit_spec(model, spec_str: str, matmul_bits: int, keep_fp=()):
+    """'uniform:W:A' (layers in quant.keep_fp stay FP) or an allocation JSON
+    (which already lists its full-precision layers)."""
     if spec_str.startswith("uniform:"):
         _, w, a = spec_str.split(":")
-        return apply_uniform_bits(model, int(w), int(a), matmul_bits)
+        return apply_uniform_bits(model, int(w), int(a), matmul_bits, keep_fp)
     bits = read_json(spec_str)
     bits = bits.get("bits", bits)
     apply_bits(model, bits, matmul_bits)
@@ -90,12 +94,14 @@ def main() -> None:
         p.requires_grad_(False)
     tspec = SamplerSpec.teacher(int(cfg.teacher.steps))
     scfg = SafetyConfig.from_dict(cfg.safety)
+    ot_cfg = OTConfig.from_cfg(cfg)          # shared by the loss and sinkhorn_to_ref
 
     # quantised student, calibrated
     model = copy.deepcopy(fp_student)
-    convert_model(model, spec.n_steps)
+    convert_model(model, spec.network_calls)
     model.to(device)
-    bits = apply_bit_spec(model, str(cfg.bits), int(qc.matmul_bits))
+    bits = apply_bit_spec(model, str(cfg.bits), int(qc.matmul_bits),
+                          list(cfg.get_path("quant.keep_fp", []) or []))
     calib = calibration_batches(cfg, qc, normalizer, device)
     calibrate(model, make_run_fn(model, spec, calib, int(qc.calib_k), device, cfg.seed), scheme=qc.scheme,
               smooth_alpha=qc.smooth_alpha, rank=int(qc.svd_rank), act_method=qc.act_method)
@@ -125,6 +131,9 @@ def main() -> None:
     tracker = MeanTracker()
     stop = RunControl(run_dir, qc.max_iters, cfg.get_path("runtime.save_every_minutes", 20))
     k = int(qc.k)
+    safety_ref = str(qc.get("safety_ref", "none"))
+    if safety_ref not in ("none", "teacher"):
+        raise ValueError(f"qat.safety_ref {safety_ref!r} (none | teacher)")
     data_iter, dagger_iter = infinite(train_loader), infinite(dagger_loader)
 
     start, best = 0, float("inf")
@@ -160,6 +169,17 @@ def main() -> None:
         start, best = ck["iter"], ck.get("best", best)
         health.load_state_dict(ck.get("health"))
         print(f"resumed from iter {start} (replay buffer starts empty)", flush=True)
+        warn_changed_settings(ck.get("config"), cfg.to_dict(), ("qat", "ot", "safety", "quant", "student", "teacher"))
+        # New batch order and noise after a resume (seed + 7919 * start), still reproducible.
+        run_seed = resume_seed(cfg.seed, start)
+        set_seed(run_seed)
+        train_loader = make_loader(cfg.data.train_dir, cfg.data.train_list, qc.batch_size, True, cfg.data.workers,
+                                   cfg.data.get("train_limit"), drop_last=True, seed=run_seed + 1)
+        dagger_loader = make_loader(cfg.data.train_dir, cfg.data.train_list, qc.dagger_scenes, True,
+                                    cfg.data.workers, cfg.data.get("train_limit"), drop_last=True,
+                                    seed=run_seed + 2)
+        data_iter = infinite(train_loader)
+        dagger_iter = infinite(dagger_loader)
 
     it = start
     while it < qc.max_iters and not stop.stop:
@@ -173,11 +193,22 @@ def main() -> None:
         q_out = draw(model, prep["inputs"], spec, k=k, z=t_out["z"], on_step=on_step)
         weights = agent_weights(q_out["cond_k"].neighbor_current_mask, qc.ego_weight, qc.neighbor_weight)
         l_traj = traj_loss(q_out["fut"], t_out["fut"], weights, qc.traj_kind)
-        l_ot = ot_loss(q_out["fut"][:, 0, :, :2], g_out["fut"][:, 0, :, :2], k, qc.ot_eps, qc.ot_iters) \
+        l_ot = ot_loss(q_out["fut"][:, 0, :, :2], g_out["fut"][:, 0, :, :2], k, ot_cfg) \
             if qc.lambda_d > 0 else torch.zeros((), device=device)
-        l_s = ego_safety_cost(q_out["traj"][:, 0], prep, k, scfg)["total"].mean() \
-            if qc.lambda_s > 0 else torch.zeros((), device=device)
+        l_s = torch.zeros((), device=device)
+        if qc.lambda_s > 0:
+            s_q = ego_safety_cost(q_out["traj"][:, 0], prep, k, scfg)["total"]          # [B*K]
+            if safety_ref == "teacher":        # same scene, same noise: pay only for being less safe
+                with torch.no_grad():
+                    s_t = ego_safety_cost(t_out["traj"][:, 0], prep, k, scfg)["total"]
+                s_q = torch.relu(s_q - s_t)
+            l_s = s_q.mean()
         loss = l_traj + qc.lambda_d * l_ot + qc.lambda_s * l_s
+        if qc.lambda_s > 0 and (it + 1) % qc.log_every == 0:
+            # How hard each term pulls on the plans: tune lambda_s so this stays around or below 1.
+            g_t = torch.autograd.grad(l_traj, q_out["x0"], retain_graph=True)[0].norm()
+            g_s = torch.autograd.grad(qc.lambda_s * l_s, q_out["x0"], retain_graph=True)[0].norm()
+            tracker.update({"safety_to_traj_grad": g_s / g_t.clamp_min(1e-12)})
         opt.zero_grad(set_to_none=True)
         loss.backward()
         gnorm = torch.nn.utils.clip_grad_norm_(model.parameters(), qc.grad_clip)
@@ -206,7 +237,7 @@ def main() -> None:
             metrics = evaluate_openloop(model, spec, val_loader, normalizer, device, int(cfg.eval.k), scfg,
                                         teacher=teacher, teacher_spec=tspec, max_batches=qc.eval_batches,
                                         seed=cfg.eval.seed, cover_thr=cfg.eval.cover_thr,
-                                        mode_radius=cfg.eval.mode_radius)
+                                        mode_radius=cfg.eval.mode_radius, ot=ot_cfg)
             metrics.update(rollout_deviation(model, val_loader, normalizer, device, max(1, qc.eval_batches // 5),
                                              int(qc.n_replans), int(qc.exec_steps)))
             logger.log({"iter": it, "split": "val", **{f"val_{k_}": v for k_, v in metrics.items()}})

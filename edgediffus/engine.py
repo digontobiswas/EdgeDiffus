@@ -11,6 +11,7 @@ from .data.dataset import NpzSceneDataset, collate_scenes, prepare_batch
 from .losses.safety import SafetyConfig, build_obstacles, repeat_scene, safety_cost, safety_metrics
 from .metrics import MetricAccumulator, multimodal_metrics
 from .quant.convert import convert_model, import_quant_state, step_setter
+from .diffusion.core import dit_calls
 from .sampling import SamplerSpec, draw
 from .teacher import build_planner, extract_state_dict, load_planner_config, load_teacher
 from .utils.common import load_checkpoint
@@ -54,7 +55,7 @@ def load_student(path: str, args_file: str, device: torch.device, use_ema: bool 
     model = build_planner(load_planner_config(args_file))
     quant = ckpt.get("quant")
     if quant is not None:
-        convert_model(model, spec.n_steps)
+        convert_model(model, spec.network_calls)
         model.to(device)
         import_quant_state(model, quant)
     key = "ema" if use_ema and ckpt.get("ema") is not None else "model"
@@ -83,36 +84,54 @@ def ego_safety_cost(ego_traj: torch.Tensor, prep: Dict, k: int, scfg: SafetyConf
 
 
 # ----------------------------------------------------------------------------- evaluation
+def logged_ego(gt_future: torch.Tensor) -> torch.Tensor:
+    """Logged ego future [B, T, 3] (x, y, heading) -> [B, T, 4] (x, y, cos, sin)."""
+    h = gt_future[..., 2]
+    return torch.stack([gt_future[..., 0], gt_future[..., 1], torch.cos(h), torch.sin(h)], dim=-1)
+
+
 @torch.no_grad()
-def evaluate_openloop(model, spec: SamplerSpec, loader: DataLoader, normalizer, device: torch.device,
+def evaluate_openloop(model, spec: Optional[SamplerSpec], loader: DataLoader, normalizer, device: torch.device,
                       k: int, scfg: SafetyConfig, teacher=None, teacher_spec: Optional[SamplerSpec] = None,
                       max_batches: Optional[int] = None, seed: int = 1234, cover_thr: float = 2.0,
-                      mode_radius: float = 2.0) -> Dict[str, float]:
+                      mode_radius: float = 2.0, ot=None) -> Dict[str, float]:
     """Open-loop metrics on a fixed set; with ``teacher`` also the teacher-student
-    Sinkhorn divergence under paired noise."""
+    Sinkhorn divergence under paired noise. ``model=None`` scores the logged human
+    driving instead (safety metrics only: a reference for what the thresholds flag)."""
     acc = MetricAccumulator()
     gen = torch.Generator(device=device)
     gen.manual_seed(seed)
-    on_step = maybe_on_step(model)
+    on_step = maybe_on_step(model) if model is not None else None
+    calls = None
     for i, batch in enumerate(loader):
         if max_batches is not None and i >= max_batches:
             break
         prep = prepare_batch(batch, normalizer, device)
         B = prep["gt"]["ego_future"].shape[0]
-        out = draw(model, prep["inputs"], spec, k=k, generator=gen, on_step=on_step)
-        ego = out["traj"][:, 0]                                    # [B*K, T, 4]
-        samples = ego[..., :2].reshape(B, k, -1, 2)
-        ref = None
-        if teacher is not None:
-            tout = draw(teacher, prep["inputs"], teacher_spec or SamplerSpec.teacher(), k=k, z=out["z"])
-            ref = tout["traj"][:, 0, :, :2].reshape(B, k, -1, 2)
-        acc.add(multimodal_metrics(samples, prep["gt"]["ego_future"][..., :2], cover_thr, mode_radius, ref))
+        if model is None:
+            k = 1
+            ego = logged_ego(prep["gt"]["ego_future"])
+        else:
+            before = dit_calls()
+            out = draw(model, prep["inputs"], spec, k=k, generator=gen, on_step=on_step)
+            if calls is None:
+                calls = dit_calls() - before                         # all B*K plans share each call
+            ego = out["traj"][:, 0]                                    # [B*K, T, 4]
+            samples = ego[..., :2].reshape(B, k, -1, 2)
+            ref = None
+            if teacher is not None:
+                tout = draw(teacher, prep["inputs"], teacher_spec or SamplerSpec.teacher(), k=k, z=out["z"])
+                ref = tout["traj"][:, 0, :, :2].reshape(B, k, -1, 2)
+            acc.add(multimodal_metrics(samples, prep["gt"]["ego_future"][..., :2], cover_thr, mode_radius, ref,
+                                       ot=ot))
         obstacles, valid, lanes = scene_safety_inputs(prep, k, scfg)
         hard = safety_metrics(ego, obstacles, valid, lanes, scfg)
         soft = safety_cost(ego, obstacles, valid, lanes, scfg)
         acc.add({f"safety_{n}": v for n, v in hard.items() if n != "min_ttc"})
         acc.add({f"S_{n}": v for n, v in soft.items()})
-    return acc.summary()
+    res = acc.summary()
+    res["network_calls"] = 0 if model is None else calls      # denoiser evaluations per plan (+1 encoder pass)
+    return res
 
 
 def resolve(path: str) -> str:

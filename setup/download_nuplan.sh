@@ -61,7 +61,9 @@ for a in $MISSING; do
     wget -c --progress=dot:giga -O "$DL/$a" "$URL/$a"
     tmp="$DL/extract_${a%.zip}"
     rm -rf "$tmp" && mkdir -p "$tmp" "$dest"
-    unzip -q -o "$DL/$a" -d "$tmp"
+    # -DD: files get the date they arrived here, not the archive's 2021 dates, so a
+    # scratch purge that goes by file age does not see them as years old.
+    unzip -q -o -DD "$DL/$a" -d "$tmp"
     if [ "$a" = "nuplan-maps-v1.1.zip" ]; then
         json=$(find "$tmp" -name 'nuplan-maps-v1.0.json' | head -1)
         [ -n "$json" ] || { echo "maps json not found in $a"; exit 1; }

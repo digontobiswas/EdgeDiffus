@@ -31,12 +31,18 @@ MODEL_KEYS = [
 
 class NpzSceneDataset(Dataset):
     def __init__(self, data_dir: str, list_file: Optional[str] = None, past_neighbor_num: int = 32,
-                 limit: Optional[int] = None):
+                 limit: Optional[int] = None, order_seed: Optional[int] = 0):
+        """``order_seed``: the scene list (sorted by map name, i.e. by city) is put in
+        one fixed random order before ``limit`` is applied, so a first-N subset (the
+        training-time validation batches, data.train_limit) mixes all cities and is
+        the same for every run. None keeps the sorted order."""
         self.data_dir = data_dir
         if list_file is not None and os.path.isfile(list_file):
             files = read_json(list_file)
         else:
             files = sorted(f for f in os.listdir(data_dir) if f.endswith(".npz"))
+        if order_seed is not None:
+            files = [files[i] for i in np.random.default_rng(int(order_seed)).permutation(len(files))]
         if limit is not None:
             files = files[: int(limit)]
         if len(files) == 0:

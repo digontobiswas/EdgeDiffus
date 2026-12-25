@@ -12,6 +12,12 @@ Paths come from the environment (setup/env.sh): NUPLAN_DATA_ROOT, NUPLAN_MAPS_RO
 EDGEDIFFUS_CACHE, DIFFUSION_PLANNER_ROOT, TEACHER_DIR. Existing .npz files are
 skipped, so an interrupted job can simply be resubmitted. Large training sets
 can be split over a SLURM array with --num-shards / --shard-id.
+
+Crash safety: each worker writes into <out>/.partial/shard<k>/<pid>/ and a scene is moved
+to its final name (atomic rename) only once complete, so a killed job never
+leaves a truncated .npz under the final name. On start, leftovers in .partial/
+(this shard's only) are discarded and every existing .npz is opened (zip directory check); broken
+ones are deleted and processed again. --check-only does just that check.
 """
 from __future__ import annotations
 
@@ -20,8 +26,10 @@ import json
 import multiprocessing as mp
 import os
 import random
+import shutil
 import sys
 import time
+import zipfile
 from types import SimpleNamespace
 
 import yaml
@@ -36,6 +44,7 @@ SPLITS = {
 }
 
 _SCENARIOS = []  # filled before forking workers
+_PARTIAL = ""    # <out>/.partial/shard<k>: this shard's in-progress files
 
 
 def env(name: str) -> str:
@@ -91,31 +100,83 @@ def build_filter(split: str, args):
                           remove_invalid_goals=bool(y.get("remove_invalid_goals", True)), shuffle=False)
 
 
+def check_coverage(split: str, found: int, allow_missing: bool) -> None:
+    """Val14 / Test14-hard are fixed token lists. Finding far fewer means the .db files are
+    not all unpacked yet; stop instead of caching (and later reporting on) a partial benchmark."""
+    if found == 0:
+        sys.exit(f"no scenarios found for {split}: are its .db files unpacked? (scripts/check_data.py)")
+    fyaml = SPLITS[split][1]
+    wanted = len(load_filter_yaml(fyaml).get("scenario_tokens") or []) if fyaml else 0
+    if wanted:
+        print(f"{split}: {found} of {wanted} listed scenarios are on disk", flush=True)
+        if found < 0.95 * wanted and not allow_missing:
+            sys.exit(f"{split} is incomplete; wait for its archive to finish unpacking, or pass --allow-missing")
+
+
 def _work(chunk_ids):
     from diffusion_planner.data_process.data_processor import DataProcessor
-    cfg = processor_config(_WORK_DIR)
-    proc = DataProcessor(cfg)
+    tmp = os.path.join(_PARTIAL, str(os.getpid()))
+    os.makedirs(tmp, exist_ok=True)
+    proc = DataProcessor(processor_config(tmp))
     done = failed = 0
     for i in chunk_ids:
         sc = _SCENARIOS[i]
+        name = f"{getattr(sc, '_map_name', '')}_{sc.token}.npz"
         try:
             proc.work([sc])
+            os.replace(os.path.join(tmp, name), os.path.join(_WORK_DIR, name))   # atomic on one filesystem
             done += 1
         except Exception as exc:  # a few nuPlan scenarios have broken maps/routes
             failed += 1
             print(f"skip {getattr(sc, 'token', '?')}: {exc!r}", flush=True)
+            try:
+                os.remove(os.path.join(tmp, name))
+            except OSError:
+                pass
     return done, failed
+
+
+def npz_ok(path: str) -> bool:
+    """Cheap integrity check: the zip central directory (at the end of the file) must read."""
+    try:
+        with zipfile.ZipFile(path) as z:
+            return len(z.namelist()) > 0
+    except (zipfile.BadZipFile, OSError, ValueError):
+        return False
+
+
+def _check(names):
+    return [n for n in names if not npz_ok(os.path.join(_WORK_DIR, n))]
+
+
+def check_existing(out_dir: str, workers: int) -> int:
+    """Discard this shard's leftovers of interrupted runs and delete unreadable .npz files.
+    Returns the number deleted. Other shards' in-progress files are left alone."""
+    shutil.rmtree(_PARTIAL, ignore_errors=True)
+    names = sorted(f for f in os.listdir(out_dir) if f.endswith(".npz"))
+    if not names:
+        return 0
+    chunks = [names[i::max(workers, 1) * 4] for i in range(max(workers, 1) * 4)]
+    with mp.get_context("fork").Pool(max(workers, 1)) as pool:
+        bad = [n for part in pool.map(_check, [c for c in chunks if c]) for n in part]
+    for n in bad:
+        print(f"broken, will be redone: {n}", flush=True)
+        os.remove(os.path.join(out_dir, n))
+    print(f"checked {len(names)} existing scenes: {len(bad)} broken", flush=True)
+    return len(bad)
 
 
 def write_list(out_dir: str) -> int:
     files = sorted(f for f in os.listdir(out_dir) if f.endswith(".npz"))
-    with open(os.path.join(out_dir, "list.json"), "w", encoding="utf-8") as f:
+    tmp = os.path.join(out_dir, "list.json.tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
         json.dump(files, f)
+    os.replace(tmp, os.path.join(out_dir, "list.json"))
     return len(files)
 
 
 def main() -> None:
-    global _WORK_DIR
+    global _WORK_DIR, _PARTIAL
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--split", choices=sorted(SPLITS), required=True)
     p.add_argument("--total", type=int, default=None, help="max scenarios (train/mini)")
@@ -125,12 +186,20 @@ def main() -> None:
     p.add_argument("--shard-id", type=int, default=int(os.environ.get("SLURM_ARRAY_TASK_ID", 0)))
     p.add_argument("--out", default=None, help="output dir (default $EDGEDIFFUS_CACHE/<split>)")
     p.add_argument("--list-only", action="store_true", help="only (re)write list.json")
+    p.add_argument("--allow-missing", action="store_true", help="accept an incomplete val14 / test14 split")
+    p.add_argument("--check-only", action="store_true",
+                   help="only check existing .npz files (broken ones are deleted), then rewrite list.json")
     args = p.parse_args()
 
     out_dir = args.out or os.path.join(env("EDGEDIFFUS_CACHE"), args.split)
     os.makedirs(out_dir, exist_ok=True)
     _WORK_DIR = out_dir
+    _PARTIAL = os.path.join(out_dir, ".partial", f"shard{args.shard_id}")
     if args.list_only:
+        print(f"{write_list(out_dir)} scenes listed in {out_dir}/list.json")
+        return
+    check_existing(out_dir, args.workers)
+    if args.check_only:
         print(f"{write_list(out_dir)} scenes listed in {out_dir}/list.json")
         return
 
@@ -140,7 +209,7 @@ def main() -> None:
     sub, _, mapping_yaml = SPLITS[args.split]
     data_root = os.path.join(env("NUPLAN_DATA_ROOT"), sub)
     if not os.path.isdir(data_root):
-        sys.exit(f"{data_root} does not exist; run setup/check_data.sh / download_nuplan.sh first")
+        sys.exit(f"{data_root} does not exist; run scripts/check_data.py / setup/download_nuplan.sh first")
     mapping = load_mapping(mapping_yaml) if mapping_yaml else None
     builder = NuPlanScenarioBuilder(data_root, env("NUPLAN_MAPS_ROOT"), None, None, "nuplan-maps-v1.0",
                                     scenario_mapping=mapping)
@@ -149,6 +218,7 @@ def main() -> None:
     scenarios = builder.get_scenarios(build_filter(args.split, args), worker)
     del worker
     print(f"{len(scenarios)} scenarios found in {time.time() - t0:.0f}s", flush=True)
+    check_coverage(args.split, len(scenarios), args.allow_missing)
 
     if args.split in ("train", "mini"):
         random.Random(args.seed).shuffle(scenarios)
@@ -169,6 +239,7 @@ def main() -> None:
         for d, f in pool.imap_unordered(_work, [c for c in chunks if c]):
             done, failed = done + d, failed + f
             print(f"processed {done}/{len(todo)} (failed {failed}) in {time.time() - t0:.0f}s", flush=True)
+    shutil.rmtree(_PARTIAL, ignore_errors=True)
     if args.num_shards == 1:
         print(f"{write_list(out_dir)} scenes listed in {out_dir}/list.json")
     else:

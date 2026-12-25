@@ -16,6 +16,15 @@ REPO="$(pwd)"
 URL="$(git config --get remote.origin.url)"
 WT="$EDGEDIFFUS_WORK/results_git"
 
+# Metrics and logs are unpublished: refuse to push if anyone can see the repository.
+SLUG="$(printf '%s' "$URL" | sed -E 's#^(git@[^:]+:|ssh://[^/]+/|https?://[^/]+/)##; s#\.git$##')"
+CODE="$(curl -s -o /dev/null -m 20 -w '%{http_code}' "https://api.github.com/repos/$SLUG" || true)"
+if [ "$CODE" = "200" ] && [ "${ALLOW_PUBLIC_RESULTS:-0}" != "1" ]; then
+    echo "REFUSED: github.com/$SLUG is PUBLIC, so results and logs would be public too."
+    echo "Make it private (Settings > General > Danger Zone), or set ALLOW_PUBLIC_RESULTS=1."
+    exit 1
+fi
+
 if [ ! -d "$WT/.git" ]; then
     if git ls-remote --exit-code --heads "$URL" results >/dev/null 2>&1; then
         git clone -q --branch results --single-branch "$URL" "$WT"

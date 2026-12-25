@@ -43,7 +43,7 @@ class HealthConfig:
     min_steps: int = 1000
     val_factor: float = 10.0
     loss_floor: float = 0.05      # never call divergence below this loss (normalised units, ~1 m)
-    val_floor: float = 1.0e-3     # never fail validation below this Sinkhorn value (~0.6 m RMS)
+    val_floor: float = 1.0e-2     # never fail validation below this Sinkhorn value (l2 cost: ~1.2 m at 8 s)
 
     @classmethod
     def from_dict(cls, d) -> "HealthConfig":

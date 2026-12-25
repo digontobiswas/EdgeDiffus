@@ -19,10 +19,14 @@ mixed:
   w_choices: [4, 8, 16]
   a_choices: [4, 8, 16]
   resolution: 4000
-  # Budgets are the cost of a uniform reference configuration, so mixed
-  # precision is compared with uniform PTQ at the same cost.
+  # Budget = ratio x cost of a uniform reference configuration. bops_w4a8 (ratio 1)
+  # compares mixed precision with uniform W4A8 at exactly the same cost. Uniform
+  # W4A4 BOPs and all-4-bit weight memory are the cheapest possible configurations,
+  # so at ratio 1 the only answer would be the uniform one itself; those budgets
+  # get 25% headroom. Their like-for-like comparison is the safety vs mse
+  # criterion at the same budget; the uniform row is the cheaper anchor.
   budgets:
     - {name: bops_w4a8, kind: bops, ref_w: 4, ref_a: 8, ratio: 1.0}
-    - {name: bops_w4a4, kind: bops, ref_w: 4, ref_a: 4, ratio: 1.0}
-    - {name: mem_w4, kind: memory, ref_w: 4, ref_a: 8, ratio: 1.0}
+    - {name: bops_w4a4_r125, kind: bops, ref_w: 4, ref_a: 4, ratio: 1.25}
+    - {name: mem_w4_r125, kind: memory, ref_w: 4, ref_a: 8, ratio: 1.25}
   criteria: [safety, mse]

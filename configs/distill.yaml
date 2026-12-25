@@ -20,8 +20,6 @@ distill:
   ego_weight: 1.0
   neighbor_weight: 0.5
   lambda_ot: 0.5          # 0 for the "OT off" ablation
-  ot_eps: 0.05
-  ot_iters: 50
   ot_on_xy_only: true
   lambda_cons: 0.1
   log_every: 50

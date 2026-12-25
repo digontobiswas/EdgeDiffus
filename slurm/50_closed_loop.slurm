@@ -21,8 +21,11 @@ SPLIT="${SPLIT:-val14}"
 CHALLENGE="${CHALLENGE:-closed_loop_nonreactive_agents}"
 if [ "$KIND" = "teacher" ]; then CKPT="$TEACHER_DIR/model.pth"; else CKPT="${CKPT:?set CKPT}"; fi
 [ "$SPLIT" = "val14" ] && BUILDER=nuplan || BUILDER=nuplan_challenge
-UID_="edgediffus/$SPLIT/$CHALLENGE/$RUN"
-run_stage bash -c "python \"$NUPLAN_DEVKIT_ROOT/nuplan/planning/script/run_simulation.py\" \
+UID_="edgediffus/$SPLIT/$RUN"
+# nuPlan writes to $NUPLAN_EXP_ROOT/exp/<experiment_name>/<job_name>/<experiment_uid>,
+# with experiment_name=simulation and job_name=<challenge> (nuplan default_experiment.yaml).
+OUT="$NUPLAN_EXP_ROOT/exp/simulation/$CHALLENGE/$UID_"
+SIM="python \"$NUPLAN_DEVKIT_ROOT/nuplan/planning/script/run_simulation.py\" \
     +simulation=$CHALLENGE \
     planner=edgediffus_planner \
     planner.edgediffus_planner.args_file=$TEACHER_DIR/args.json \
@@ -31,6 +34,17 @@ run_stage bash -c "python \"$NUPLAN_DEVKIT_ROOT/nuplan/planning/script/run_simul
     scenario_builder=$BUILDER scenario_filter=$SPLIT experiment_uid=$UID_ \
     verbose=true worker=ray_distributed worker.threads_per_node=$CPUS distributed_mode=SINGLE_NODE \
     number_of_gpus_allocated_per_simulation=0.1 enable_simulation_progress_bar=false \
-    'hydra.searchpath=[pkg://edgediffus.nuplan_cfg, pkg://diffusion_planner.config.scenario_filter, pkg://diffusion_planner.config, pkg://nuplan.planning.script.config.common, pkg://nuplan.planning.script.experiments]' \
-  && python scripts/summarize_nuplan.py \"$NUPLAN_EXP_ROOT/exp/$UID_\" && \
-  cp \"$NUPLAN_EXP_ROOT/exp/$UID_/closed_loop_summary.json\" \"$RUN_DIR/\""
+    'hydra.searchpath=[pkg://edgediffus.nuplan_cfg, pkg://diffusion_planner.config.scenario_filter, pkg://diffusion_planner.config, pkg://nuplan.planning.script.config.common, pkg://nuplan.planning.script.experiments]'"
+# A finished simulation (aggregated metrics on disk) is only summarised again, but only if it is
+# newer than the checkpoint: after retraining, old scores move aside and the simulation runs again.
+DONE_FILE=$(ls -t "$OUT"/aggregator_metric/*.parquet 2>/dev/null | head -1 || true)
+if [ -n "$DONE_FILE" ] && [ "$DONE_FILE" -nt "$CKPT" ]; then
+    echo "simulation already finished in $OUT; summarising only"
+    SIM="true"
+elif [ -n "$DONE_FILE" ]; then
+    OLD="$OUT.superseded_$(date +%Y%m%d_%H%M%S)"
+    echo "checkpoint is newer than the scores in $OUT: moving them to $OLD and simulating again"
+    mv "$OUT" "$OLD"
+fi
+run_stage bash -c "$SIM && python scripts/summarize_nuplan.py \"$OUT\" && \
+  cp \"$OUT/closed_loop_summary.json\" \"$RUN_DIR/\""

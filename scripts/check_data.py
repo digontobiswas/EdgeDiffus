@@ -85,8 +85,10 @@ def main() -> None:
         marker = os.path.isfile(os.path.join(markers, name + ".done"))
         where = find_existing(data_root, rel, search)
         n = count_db(where) if where else 0
-        if min_db is not None:
-            present = n >= min_db
+        dl = os.path.join(data_root, "_downloads")
+        busy = os.path.exists(os.path.join(dl, name)) or os.path.exists(os.path.join(dl, "extract_" + name[:-4]))
+        if min_db is not None:           # an archive still being fetched or unpacked is not "present"
+            present = marker or (n >= min_db and not busy)
         else:
             present = marker
         status["archives"][name] = {"present": present, "path": where, "db_files_in_dir": n, "marker": marker}

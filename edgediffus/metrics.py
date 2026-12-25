@@ -16,7 +16,7 @@ from typing import Dict, Optional
 
 import torch
 
-from .losses.sinkhorn import sinkhorn_divergence
+from .losses.sinkhorn import OTConfig, sinkhorn_divergence
 
 
 def ade_fde(samples: torch.Tensor, gt: torch.Tensor):
@@ -51,7 +51,7 @@ def pairwise_diversity(samples: torch.Tensor) -> torch.Tensor:
 
 def multimodal_metrics(samples: torch.Tensor, gt: torch.Tensor, cover_thr: float = 2.0,
                        mode_radius: float = 2.0, reference: Optional[torch.Tensor] = None,
-                       sinkhorn_eps: float = 0.05, norm_scale: float = 20.0) -> Dict[str, torch.Tensor]:
+                       ot=None, norm_scale: float = 20.0) -> Dict[str, torch.Tensor]:
     """Per-scene metrics [B]. ``reference`` [B, K, T, 2] enables sinkhorn_to_ref
     (computed in the planner's normalised units, i.e. metres / norm_scale)."""
     ade, fde = ade_fde(samples, gt)
@@ -64,8 +64,9 @@ def multimodal_metrics(samples: torch.Tensor, gt: torch.Tensor, cover_thr: float
         "diversity": pairwise_diversity(samples),
     }
     if reference is not None:
+        ot = ot or OTConfig()
         out["sinkhorn_to_ref"] = sinkhorn_divergence(samples / norm_scale, reference / norm_scale,
-                                                     eps=sinkhorn_eps)
+                                                     eps=ot.eps, iters=ot.iters, cost=ot.cost)
     return out
 
 

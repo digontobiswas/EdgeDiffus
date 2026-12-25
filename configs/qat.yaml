@@ -27,9 +27,8 @@ qat:
   warmup_iters: 200
   grad_clip: 1.0
   lambda_d: 0.5            # OT(g_q, g): stay close to the FP student's set
-  lambda_s: 0.05           # safety cost of the quantised plans
-  ot_eps: 0.05
-  ot_iters: 50
+  lambda_s: 0.05           # safety cost of the quantised plans; watch safety_to_traj_grad in train_log.jsonl
+  safety_ref: none         # none: full safety cost | teacher: only the cost above the teacher's own plan
   traj_kind: l2
   ego_weight: 1.0
   neighbor_weight: 0.5

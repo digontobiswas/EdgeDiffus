@@ -19,7 +19,7 @@ health:
   min_steps: 1000             # no divergence judgement during warm-up
   val_factor: 10.0            # val Sinkhorn vs best val Sinkhorn
   loss_floor: 0.05            # ...but a loss below this is never "diverged"
-  val_floor: 1.0e-3           # ...and a val Sinkhorn below this never fails
+  val_floor: 1.0e-2           # ...and a val Sinkhorn below this never fails (l2 cost: about 1.2 m at 8 s)
 
 paths:
   runs: ${env:EDGEDIFFUS_RUNS}          # one sub-folder per run
@@ -41,6 +41,17 @@ data:
   workers: ${env:DATA_WORKERS,8}         # set from the SLURM CPU count by slurm/common.sh
   train_limit: null                     # e.g. 200000 to cap the training subset
 
+# Sinkhorn divergence between plan sets, in the planner's units (metres / 20).
+# One setting for the C1 loss, the QAT distribution term and the sinkhorn_to_ref
+# validation metric (which also selects best.pth). See edgediffus/losses/sinkhorn.py.
+#   cost l2 (plan): mean waypoint distance. Share of the exact transport cost seen
+#   when 6 plans collapse to their mean, modes ending 3.5 m / 1.75 m apart:
+#   eps 0.05 -> 74% / 64%, eps 0.01 -> 94% / 88%. (Squared cost at 0.05: 12% / 3%.)
+ot:
+  cost: l2
+  eps: 0.05
+  iters: 50
+
 student:
   n_steps: 2                            # N_s in {1, 2}; 4 for the ablation
   times: null                           # null = logSNR grid; or e.g. [1.0, 0.25]
@@ -51,10 +62,19 @@ safety:
   w_collision: 1.0
   w_drivable: 1.0
   w_ttc: 1.0
-  sharpness: 1.0
+  sharpness: 1.0            # softplus(b x) / b; at 1 a safe, centred plan still costs 33.6, at 10 it costs 0.01
+  da_offset: 0.0            # metres; 0.3 stops the drivable term from penalising interior lane lines
+  ttc_mode: gap             # gap: any shrinking gap | projected: nuPlan's rule for relevant tracks
+  ttc_horizon: 3.0          # s, for ttc_mode projected
   n_circles: 3
   da_stride: 4
   include_static: true
+
+# Layers left in full precision by PTQ, mixed precision and QAT alike (fnmatch on
+# module names): the agent / speed-limit / traffic / position embeddings, the
+# noisy-plan input embedding (preproj), the diffusion-time embedding and the output head.
+quant:
+  keep_fp: ["*_emb", "*.dit.preproj.*", "*.t_embedder.*", "*.final_layer.*"]
 
 eval:
   k: 6

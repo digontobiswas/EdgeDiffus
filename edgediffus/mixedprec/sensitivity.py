@@ -14,6 +14,8 @@ multiple-choice knapsack (see knapsack.py).
 """
 from __future__ import annotations
 
+import fnmatch
+
 import itertools
 from typing import Callable, Dict, List, Sequence, Tuple
 
@@ -30,10 +32,15 @@ EvalFn = Callable[[], Tuple[torch.Tensor, torch.Tensor]]  # -> (ego traj [N,T,4]
 @torch.no_grad()
 def measure_sensitivity(model, run_eval: EvalFn, safety_fn: Callable[[torch.Tensor], torch.Tensor],
                         w_choices: Sequence[int], a_choices: Sequence[int], act_method: str = "mse",
-                        log: Callable[[str], None] = print) -> Dict:
+                        log: Callable[[str], None] = print, keep_fp: Sequence[str] = ()) -> Dict:
     """``run_eval`` draws plans with the model as currently quantised; ``safety_fn``
-    maps ego plans to per-sample safety cost. All layers must start at FP."""
+    maps ego plans to per-sample safety cost. All layers must start at FP. Layers
+    matching ``keep_fp`` (fnmatch) stay FP and are not measured."""
     layers = quant_layers(model)
+    for layer in layers.values():
+        layer.w_bits = FULL_PRECISION
+        layer.act.bits = [FULL_PRECISION] * layer.n_steps
+    layers = {n: l for n, l in layers.items() if not any(fnmatch.fnmatch(n, p) for p in keep_fp)}
     for layer in layers.values():
         layer.w_bits = FULL_PRECISION
         layer.act.bits = [FULL_PRECISION] * layer.n_steps
@@ -84,14 +91,18 @@ def _lookup(d: Dict[str, float], b: int, floor: bool) -> float:
 
 def allocate_bits(sens: Dict, cost_table: Dict, w_choices: Sequence[int], a_choices: Sequence[int],
                   budget: float, cost_kind: str = "bops", criterion: str = "safety",
-                  resolution: int = 4000, mse_tiebreak: float = 1e-6) -> Dict:
+                  resolution: int = 4000, mse_tiebreak: float = 1e-6,
+                  keep_fp: Sequence[str] = ()) -> Dict:
     """Bit configuration minimising summed sensitivity under ``budget``.
 
     criterion "safety" uses dS (negative values floored at 0: a measured
     improvement from quantisation noise is not trusted), "mse" uses dMSE.
     A tiny multiple of dMSE breaks ties between equally safe options.
     """
-    names = [n for n in cost_table if n in sens]
+    kept = [n for n in cost_table if any(fnmatch.fnmatch(n, p) for p in keep_fp)]
+    names = [n for n in cost_table if n in sens and n not in kept]
+    fp_bits = {n: {"w": FULL_PRECISION, "a": [FULL_PRECISION] * len(cost_table[n]["rows"])} for n in kept}
+    fixed = sum(option_cost(cost_table[n], FULL_PRECISION, fp_bits[n]["a"], cost_kind) for n in kept)
     values, costs, options = [], [], []
     for name in names:
         info, ent = cost_table[name], sens[name]
@@ -113,9 +124,10 @@ def allocate_bits(sens: Dict, cost_table: Dict, w_choices: Sequence[int], a_choi
         values.append(vals)
         costs.append(cs)
         options.append(opts)
-    choice, total_v, total_c = solve_mckp(values, costs, budget, resolution)
+    choice, total_v, total_c = solve_mckp(values, costs, budget - fixed, resolution)
     bits = {name: options[g][choice[g]] for g, name in enumerate(names)}
-    return {"bits": bits, "predicted_sensitivity": total_v, "cost": total_c, "budget": budget,
+    bits.update(fp_bits)                       # kept layers: FP, their cost counted in the budget
+    return {"bits": bits, "predicted_sensitivity": total_v, "cost": total_c + fixed, "budget": budget,
             "criterion": criterion, "cost_kind": cost_kind}
 
 

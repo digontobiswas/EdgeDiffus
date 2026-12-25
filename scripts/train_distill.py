@@ -18,6 +18,7 @@ import torch
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from edgediffus.diffusion.core import dit_x0, fix_current_state  # noqa: E402
+from edgediffus.losses.sinkhorn import OTConfig  # noqa: E402
 from edgediffus.engine import evaluate_openloop, infinite, make_loader, teacher_from_cfg  # noqa: E402
 from edgediffus.health import HealthConfig, HealthMonitor  # noqa: E402
 from edgediffus.losses.distill import agent_weights, c1_loss  # noqa: E402
@@ -26,7 +27,8 @@ from edgediffus.data.dataset import prepare_batch  # noqa: E402
 from edgediffus.sampling import SamplerSpec, draw, future_only  # noqa: E402
 from edgediffus.teacher import clone_as_student, count_parameters  # noqa: E402
 from edgediffus.utils.cli import RunControl, base_parser, setup  # noqa: E402
-from edgediffus.utils.common import EMA, JsonlLogger, MeanTracker, load_checkpoint, save_checkpoint, write_json  # noqa: E402
+from edgediffus.utils.common import (EMA, JsonlLogger, MeanTracker, load_checkpoint, resume_seed,  # noqa: E402
+                                     save_checkpoint, set_seed, warn_changed_settings, write_json)
 from edgediffus.utils.schedule import warmup_cosine  # noqa: E402
 
 
@@ -44,11 +46,10 @@ def main() -> None:
     tspec = SamplerSpec.teacher(int(cfg.teacher.steps))
     print(f"student: {spec.n_steps} step(s) at t = {spec.resolved_times()}", flush=True)
 
-    train_loader = make_loader(cfg.data.train_dir, cfg.data.train_list, dc.batch_size, True,
-                               cfg.data.workers, cfg.data.get("train_limit"), drop_last=True, seed=cfg.seed)
     val_loader = make_loader(cfg.data.val_dir, cfg.data.val_list, cfg.eval.batch_size, False,
                              cfg.data.workers)
     scfg = SafetyConfig.from_dict(cfg.safety)
+    ot_cfg = OTConfig.from_cfg(cfg)          # shared by the loss and sinkhorn_to_ref
 
     opt = torch.optim.AdamW(student.parameters(), lr=dc.lr, weight_decay=dc.weight_decay)
     sched = warmup_cosine(opt, dc.warmup_iters, dc.max_iters)
@@ -67,6 +68,12 @@ def main() -> None:
         start, best = ck["iter"], ck.get("best", best)
         health.load_state_dict(ck.get("health"))
         print(f"resumed from iter {start}", flush=True)
+        warn_changed_settings(ck.get("config"), cfg.to_dict(), ("distill", "ot", "student", "teacher"))
+    # New batch order and noise after a resume (seed + 7919 * start), still reproducible.
+    run_seed = resume_seed(cfg.seed, start)
+    set_seed(run_seed)
+    train_loader = make_loader(cfg.data.train_dir, cfg.data.train_list, dc.batch_size, True,
+                               cfg.data.workers, cfg.data.get("train_limit"), drop_last=True, seed=run_seed)
 
     def save(path: str, it: int) -> None:
         save_checkpoint({"model": student.state_dict(), "ema": ema.state_dict(), "optimizer": opt.state_dict(),
@@ -87,7 +94,7 @@ def main() -> None:
     stop = RunControl(run_dir, dc.max_iters, cfg.get_path("runtime.save_every_minutes", 20))
     k = int(dc.k)
     data_iter = infinite(train_loader)
-    rng = random.Random(cfg.seed)
+    rng = random.Random(run_seed)
 
     it = start
     while it < dc.max_iters and not stop.stop:
@@ -104,7 +111,7 @@ def main() -> None:
                 t_n, x_n = t_out["path"][n]
                 cons_pred = future_only(fix_current_state(dit_x0(student, x_n, t_n, cond_k), cond_k))
         losses = c1_loss(s_out["fut"].float(), t_out["fut"], weights, k, dc,
-                         None if cons_pred is None else cons_pred.float())
+                         None if cons_pred is None else cons_pred.float(), ot=ot_cfg)
         opt.zero_grad(set_to_none=True)
         scaler.scale(losses["total"]).backward()
         scaler.unscale_(opt)
@@ -127,7 +134,7 @@ def main() -> None:
             metrics = evaluate_openloop(eval_model, spec, val_loader, normalizer, device, int(cfg.eval.k), scfg,
                                         teacher=teacher, teacher_spec=tspec, max_batches=dc.eval_batches,
                                         seed=cfg.eval.seed, cover_thr=cfg.eval.cover_thr,
-                                        mode_radius=cfg.eval.mode_radius)
+                                        mode_radius=cfg.eval.mode_radius, ot=ot_cfg)
             logger.log({"iter": it, "split": "val", **{f"val_{k_}": v for k_, v in metrics.items()}})
             ok, why = health.check_val(metrics)
             if not ok:

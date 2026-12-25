@@ -29,6 +29,13 @@ class SamplerSpec:
     def resolved_times(self):
         return student_times(self.n_steps, override=self.times)
 
+    @property
+    def network_calls(self) -> int:
+        """Denoiser evaluations per plan: a teacher at N solver steps makes N + 1
+        (the final denoise-to-zero call), a student one per step. Also the number of
+        per-step activation scales a quantised model needs."""
+        return self.n_steps + 1 if self.kind == "teacher" else self.n_steps
+
 
 def future_only(x0: torch.Tensor) -> torch.Tensor:
     """[N, P, (1+T)*4] -> [N, P, T, 4] (drop the current-state slot), still normalised."""

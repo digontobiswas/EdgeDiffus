@@ -55,14 +55,23 @@ next_of() {   # what CHAIN=1 submits after a stage finishes
     esac
 }
 
+ckpt_tag() {   # <run folder>_<file stem>, e.g. ptq_s2_seed0_w4a8 for .../ptq_s2_seed0/w4a8.pth
+    local f="${1%/}" stem
+    stem=$(basename "$f"); stem="${stem%.*}"
+    echo "$(basename "$(dirname "$f")")_$stem"
+}
+
 default_run() {
     local s="s${N_STEPS}_seed${SEED}"
     case "$STAGE" in
         smoke) echo "smoke" ;;
         prep) echo "prep_${SPLIT:-mini}" ;;
         teacher) echo "teacher_eval" ;;
-        eval) echo "student_eval_$s" ;;
-        sim) echo "sim_${SPLIT:-val14}_${KIND:-student}_$(basename "$(dirname "${CKPT:-x/teacher}")")" ;;
+        eval) if [ -n "${CKPT:-}" ]; then echo "eval_$(ckpt_tag "$CKPT")"; else echo "student_eval_$s"; fi ;;
+        sim) local ch=nr
+             [ "${CHALLENGE:-closed_loop_nonreactive_agents}" = closed_loop_reactive_agents ] && ch=r
+             if [ "${KIND:-student}" = teacher ]; then echo "sim_${SPLIT:-val14}_teacher_$ch"
+             else echo "sim_${SPLIT:-val14}_$(ckpt_tag "$CKPT")_$ch"; fi ;;
         *) echo "${STAGE}_$s" ;;
     esac
 }
@@ -107,7 +116,11 @@ cmd_submit() {
         local alloc="$EDGEDIFFUS_RUNS/mixed_s${N_STEPS}_seed${SEED}/alloc_bops_w4a8_safety.json"
         if [ -f "$alloc" ]; then QAT_BITS="$alloc"; else QAT_BITS="uniform:4:8"; fi
     fi
+    if [ "$STAGE" = sim ] && [ "${KIND:-student}" != teacher ] && [ -z "${CKPT:-}" ]; then
+        die "sim needs CKPT=<checkpoint> (or KIND=teacher)"
+    fi
     RUN="${RUN:-$(default_run)}"
+    [ -n "$RUN" ] || die "could not build a run name; pass RUN="
     [ -z "$(active_job "$RUN")" ] || die "$RUN already has a queued/running job ($(active_job "$RUN"))"
     mkdir -p "$EDGEDIFFUS_RUNS/$RUN"
     rm -f "$EDGEDIFFUS_RUNS/$RUN/STOP" "$EDGEDIFFUS_RUNS/$RUN/.paused" "$EDGEDIFFUS_RUNS/$RUN/.done" \

@@ -14,10 +14,12 @@ echo "smoke dir: $SMOKE_DIR (device $SMOKE_DEVICE)"
 python scripts/make_smoke_data.py
 python scripts/eval_openloop.py --config $C --run-name eval --model teacher --split val
 python scripts/eval_openloop.py --config $C --run-name eval --model teacher --teacher-steps 2 --split val
+python scripts/eval_openloop.py --config $C --run-name eval --model gt --split val
 python scripts/train_distill.py --config $C --run-name distill
 CK="$R/distill/best.pth"
 python scripts/eval_openloop.py --config $C --run-name eval --model "$CK" --split val --ref-teacher
 python scripts/run_ptq.py --config $C --run-name ptq --set student_ckpt="$CK"
+python scripts/eval_openloop.py --config $C --run-name eval --model "$R/ptq/teacher_w8a8_naive.pth" --split val
 python scripts/run_mixed.py --config $C --run-name mixed --set student_ckpt="$CK"
 python scripts/train_qat.py --config $C --run-name qat --set student_ckpt="$CK" bits="$R/mixed/alloc_bops_w4a8_safety.json"
 python scripts/eval_openloop.py --config $C --run-name eval --model "$R/qat/best.pth" --split val --ref-teacher

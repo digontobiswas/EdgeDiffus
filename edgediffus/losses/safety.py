@@ -10,6 +10,20 @@ dist_DA distance of the worst ego corner outside the drivable area, where the
         drivable area is the union of lane corridors (centre line +- width).
 TTC_t   gap / closing speed to the nearest closing obstacle (inf if none).
 
+Options (defaults reproduce the formula above; see the ``safety`` config block):
+  ttc_mode   "gap": every obstacle whose gap shrinks counts, also a car passing in
+             the next lane. "projected": only obstacles ahead of a moving ego whose
+             constant-velocity sweep over ttc_horizon overlaps the ego's sweep, i.e.
+             nuPlan's rule for relevant tracks.
+  da_offset  metres subtracted from dist_DA inside the softplus. dist_DA is 0 on
+             the line between two adjacent lanes although both sides are road, so
+             without an offset the cost pushes plans away from interior lane lines.
+
+``ttc_nuplan_violation`` in the hard checks follows nuPlan's
+time_to_collision_within_bound (0.95 s, projected boxes must overlap) whatever
+ttc_mode is. One simplification: nuPlan also counts vehicles beside the ego while
+it is between lanes, off-road or in an intersection; that needs the map API.
+
 ``sharpness`` b turns softplus(x) into softplus(b x) / b; b = 1 is the
 formula in the proposal. The hard checks (``safety_metrics``) use exact
 oriented-box overlap (separating axis test) and are not differentiable.
@@ -17,8 +31,9 @@ All geometry is metric, ego-centric, ego pose = rear axle (nuPlan convention).
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
-from typing import Dict, Tuple
+from typing import Dict, Optional, Tuple
 
 import torch
 import torch.nn.functional as F
@@ -44,6 +59,14 @@ class SafetyConfig:
     min_closing_speed: float = 0.1
     include_static: bool = True
     da_tolerance: float = 0.3   # metres outside the corridor before a hard violation counts
+    da_offset: float = 0.0      # metres, see above (0 = formula in the proposal)
+    ttc_mode: str = "gap"       # gap | projected
+    ttc_horizon: float = 3.0    # s, sweep length of the "projected" relevance test (nuPlan: 3.0)
+    ttc_nuplan_min: float = 0.95  # s, nuPlan's least_min_ttc
+
+    def __post_init__(self) -> None:
+        if self.ttc_mode not in ("gap", "projected"):
+            raise ValueError(f"safety.ttc_mode {self.ttc_mode!r} (gap | projected)")
 
     @classmethod
     def from_dict(cls, d) -> "SafetyConfig":
@@ -161,8 +184,8 @@ def _drivable_excess(ego_traj: torch.Tensor, lanes: torch.Tensor, stride: int) -
     return per_corner.max(dim=-1).values
 
 
-def _ttc(gap: torch.Tensor, cfg: SafetyConfig) -> torch.Tensor:
-    """gap [N, O, T] -> min TTC over obstacles [N, T]."""
+def _ttc(gap: torch.Tensor, cfg: SafetyConfig, only: Optional[torch.Tensor] = None) -> torch.Tensor:
+    """gap [N, O, T] -> min TTC over obstacles [N, T]; ``only`` [N, O, T] restricts which count."""
     finite = torch.isfinite(gap)
     g = torch.where(finite, gap, torch.zeros_like(gap))
     rate = -(g[..., 1:] - g[..., :-1]) / DT                      # closing speed
@@ -170,9 +193,79 @@ def _ttc(gap: torch.Tensor, cfg: SafetyConfig) -> torch.Tensor:
     both = finite[..., :-1] & finite[..., 1:]
     both = torch.cat([both, both[..., -1:]], dim=-1)
     closing = both & (rate > cfg.min_closing_speed)
+    if only is not None:
+        closing = closing & only
     ttc = g.clamp_min(0.0) / rate.clamp_min(1e-3)
     ttc = torch.where(closing, ttc.clamp_max(cfg.ttc_cap), torch.full_like(ttc, cfg.ttc_cap))
     return ttc.min(dim=1).values
+
+
+# ----------------------------------------------------------------------------- constant-velocity projection
+STOPPED_SPEED = 5e-3            # m/s, nuPlan's threshold for "ego is stopped"
+AHEAD_COS = math.cos(math.radians(30.0))   # nuPlan is_agent_ahead: within 30 deg of the ego heading
+
+
+def _speeds(ego_traj: torch.Tensor, obstacles: torch.Tensor, valid: torch.Tensor):
+    """Forward-difference speeds: ego [N, T], obstacles [N, O, T] (0 where unknown)."""
+    ve = (ego_traj[:, 1:, :2] - ego_traj[:, :-1, :2]).norm(dim=-1) / DT
+    ve = torch.cat([ve, ve[:, -1:]], dim=1)
+    step = (obstacles[:, :, 1:, :2] - obstacles[:, :, :-1, :2]).norm(dim=-1) / DT
+    step = step * (valid[:, :, 1:] & valid[:, :, :-1])
+    fwd = torch.cat([step, torch.zeros_like(step[..., :1])], dim=-1)
+    bwd = torch.cat([torch.zeros_like(step[..., :1]), step], dim=-1)
+    nxt = torch.cat([valid[:, :, 1:] & valid[:, :, :-1], torch.zeros_like(valid[:, :, :1])], dim=-1)
+    return ve, torch.where(nxt, fwd, bwd)       # last visible frame: use the previous step
+
+
+@torch.no_grad()
+def _relevant(ego_traj, obstacles, valid, horizon: float):
+    """nuPlan's relevant tracks: [N, O, T] bool, plus the poses and speeds used."""
+    c, h = ego_pose(ego_traj)
+    ve, vo = _speeds(ego_traj, obstacles, valid)
+    ob_h = torch.stack([torch.cos(obstacles[..., 2]), torch.sin(obstacles[..., 2])], dim=-1)
+    ob_c = obstacles[..., :2]
+    rel = ob_c - ego_traj[:, None, :, :2]                               # from the rear axle
+    ahead = (rel * h[:, None]).sum(-1) > AHEAD_COS * rel.norm(dim=-1)
+    # boxes swept over the horizon at constant speed and heading
+    ego_sw = box_corners(c + 0.5 * horizon * ve[..., None] * h, h, EGO_LENGTH + horizon * ve,
+                         torch.full_like(ve, EGO_WIDTH))
+    ob_sw = box_corners(ob_c + 0.5 * horizon * vo[..., None] * ob_h, ob_h, obstacles[..., 4] + horizon * vo,
+                        obstacles[..., 3])
+    rel_mask = valid & ahead & (ve > STOPPED_SPEED)[:, None] \
+        & _sat_overlap(ego_sw[:, None].expand_as(ob_sw), ob_sw)
+    return rel_mask, (c, h, ve, ob_c, ob_h, vo)
+
+
+@torch.no_grad()
+def nuplan_ttc_violation(ego_traj, obstacles, valid, cfg: SafetyConfig, overlap_now: torch.Tensor) -> torch.Tensor:
+    """[N] bool. Projects ego and relevant obstacles in 0.1 s steps up to ttc_nuplan_min.
+    An obstacle the ego has already hit is ignored afterwards; the hit itself counts
+    (TTC 0) if the ego is moving. overlap_now [N, O, T]: boxes overlapping at t."""
+    relevant, (c, h, ve, ob_c, ob_h, vo) = _relevant(ego_traj, obstacles, valid, cfg.ttc_horizon)
+    hit_so_far = overlap_now.cumsum(dim=-1) > 0
+    first_hit = overlap_now & (overlap_now.cumsum(dim=-1) == 1)
+    bad = (first_hit & (ve > STOPPED_SPEED)[:, None]).flatten(1).any(-1)
+    n, o, t = torch.nonzero(relevant & ~hit_so_far, as_tuple=True)
+    if n.numel() == 0:
+        return bad
+    e_len, e_wid = torch.full_like(ve[n, t], EGO_LENGTH), torch.full_like(ve[n, t], EGO_WIDTH)
+    hit = torch.zeros_like(n, dtype=torch.bool)
+    steps = int(math.floor(cfg.ttc_nuplan_min / DT + 1e-6))
+    for k in range(1, steps + 1):
+        dt = k * DT
+        eb = box_corners(c[n, t] + dt * ve[n, t, None] * h[n, t], h[n, t], e_len, e_wid)
+        ob = box_corners(ob_c[n, o, t] + dt * vo[n, o, t, None] * ob_h[n, o, t], ob_h[n, o, t],
+                         obstacles[n, o, t, 4], obstacles[n, o, t, 3])
+        hit |= _sat_overlap(eb, ob)
+    bad[n[hit]] = True
+    return bad
+
+
+def _min_ttc(gap, ego_traj, obstacles, valid, cfg: SafetyConfig) -> torch.Tensor:
+    if cfg.ttc_mode == "gap":
+        return _ttc(gap, cfg)
+    relevant, _ = _relevant(ego_traj.detach(), obstacles, valid, cfg.ttc_horizon)
+    return _ttc(gap, cfg, relevant)
 
 
 def safety_cost(ego_traj: torch.Tensor, obstacles: torch.Tensor, valid: torch.Tensor,
@@ -183,8 +276,8 @@ def safety_cost(ego_traj: torch.Tensor, obstacles: torch.Tensor, valid: torch.Te
     nearest = gap.min(dim=1).values                                       # [N, T]
     nearest = torch.where(torch.isfinite(nearest), nearest, torch.full_like(nearest, 1e3))
     collision = _soft(cfg.margin - nearest, b).sum(-1)
-    drivable = _soft(_drivable_excess(ego_traj, lanes, cfg.da_stride), b).sum(-1) * cfg.da_stride
-    ttc = _soft(cfg.ttc_min - _ttc(gap, cfg), b).sum(-1)
+    drivable = _soft(_drivable_excess(ego_traj, lanes, cfg.da_stride) - cfg.da_offset, b).sum(-1) * cfg.da_stride
+    ttc = _soft(cfg.ttc_min - _min_ttc(gap, ego_traj, obstacles, valid, cfg), b).sum(-1)
     total = cfg.w_collision * collision + cfg.w_drivable * drivable + cfg.w_ttc * ttc
     return {"total": total, "collision": collision, "drivable": drivable, "ttc": ttc}
 
@@ -205,7 +298,8 @@ def _sat_overlap(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
 @torch.no_grad()
 def safety_metrics(ego_traj: torch.Tensor, obstacles: torch.Tensor, valid: torch.Tensor,
                    lanes: torch.Tensor, cfg: SafetyConfig, chunk: int = 64) -> Dict[str, torch.Tensor]:
-    """Per-sample booleans/values [N]: collision, ttc_violation, drivable_violation, min_ttc."""
+    """Per-sample booleans/values [N]: collision, ttc_violation (gap definition, all
+    obstacles, ttc_min), ttc_nuplan_violation, drivable_violation, min_ttc."""
     parts = [_safety_metrics(ego_traj[i:i + chunk], obstacles[i:i + chunk], valid[i:i + chunk],
                              lanes[i:i + chunk], cfg) for i in range(0, ego_traj.shape[0], chunk)]
     return {k: torch.cat([p[k] for p in parts]) for k in parts[0]}
@@ -218,11 +312,12 @@ def _safety_metrics(ego_traj, obstacles, valid, lanes, cfg):
     ob_box = box_corners(obstacles[..., :2], ob_h, obstacles[..., 4], obstacles[..., 3])  # [N,O,T,4,2]
     overlap = _sat_overlap(ego_box[:, None].expand_as(ob_box), ob_box) & valid
     gap = _obstacle_gaps(ego_traj, obstacles, valid, cfg.n_circles)
-    ttc = _ttc(gap, cfg)
+    ttc = _ttc(gap, cfg)                       # reported metric keeps one definition in every run
     da = _drivable_excess(ego_traj, lanes, 1)
     return {
         "collision": overlap.flatten(1).any(-1).float(),
         "ttc_violation": (ttc < cfg.ttc_min).any(-1).float(),
+        "ttc_nuplan_violation": nuplan_ttc_violation(ego_traj, obstacles, valid, cfg, overlap).float(),
         "drivable_violation": (da > cfg.da_tolerance).any(-1).float(),
         "min_ttc": ttc.min(-1).values,
     }

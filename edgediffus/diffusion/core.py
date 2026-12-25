@@ -88,8 +88,17 @@ def fix_current_state(x: torch.Tensor, cond: Condition) -> torch.Tensor:
     return x.reshape(B, P, -1)
 
 
+_DIT_CALLS = [0]
+
+
+def dit_calls() -> int:
+    """Running count of DiT (denoiser) evaluations; differences give network calls per plan."""
+    return _DIT_CALLS[0]
+
+
 def dit_x0(model: nn.Module, x: torch.Tensor, t, cond: Condition) -> torch.Tensor:
     """One DiT evaluation: predicted clean sample x0 (normalised)."""
+    _DIT_CALLS[0] += 1
     B = x.shape[0]
     if not torch.is_tensor(t):
         t = torch.tensor(float(t), device=x.device)

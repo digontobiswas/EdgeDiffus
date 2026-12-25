@@ -20,7 +20,7 @@ from typing import Dict, Optional
 
 import torch
 
-from .sinkhorn import sinkhorn_divergence
+from .sinkhorn import OTConfig, sinkhorn_divergence
 
 
 def agent_weights(neighbor_current_mask: torch.Tensor, ego_weight: float,
@@ -48,25 +48,24 @@ def traj_loss(pred: torch.Tensor, target: torch.Tensor, weights: torch.Tensor,
     return (per_agent * weights).sum() / weights.sum().clamp_min(1e-6)
 
 
-def ot_loss(student_ego: torch.Tensor, teacher_ego: torch.Tensor, k: int, eps: float,
-            iters: int) -> torch.Tensor:
+def ot_loss(student_ego: torch.Tensor, teacher_ego: torch.Tensor, k: int, ot: OTConfig) -> torch.Tensor:
     """student_ego/teacher_ego: [B*K, T, D] (scene-major). Returns mean divergence."""
     bk, T, D = student_ego.shape
     b = bk // k
     s = student_ego.reshape(b, k, T, D)
     t = teacher_ego.reshape(b, k, T, D)
-    return sinkhorn_divergence(s, t, eps=eps, iters=iters).mean()
+    return sinkhorn_divergence(s, t, eps=ot.eps, iters=ot.iters, cost=ot.cost).mean()
 
 
 def c1_loss(student_x0: torch.Tensor, teacher_x0: torch.Tensor, weights: torch.Tensor, k: int,
-            cfg: Dict, cons_pred: Optional[torch.Tensor] = None) -> Dict[str, torch.Tensor]:
+            cfg: Dict, cons_pred: Optional[torch.Tensor] = None,
+            ot: Optional[OTConfig] = None) -> Dict[str, torch.Tensor]:
     """student_x0 / teacher_x0: [B*K, P, T, 4] normalised futures (no current slot)."""
     out: Dict[str, torch.Tensor] = {}
     out["traj"] = traj_loss(student_x0, teacher_x0, weights, cfg.get("traj_kind", "l2"))
     if cfg.get("lambda_ot", 0.0) > 0:
         dims = slice(0, 2) if cfg.get("ot_on_xy_only", True) else slice(0, 4)
-        out["ot"] = ot_loss(student_x0[:, 0, :, dims], teacher_x0[:, 0, :, dims], k,
-                            cfg.get("ot_eps", 0.05), cfg.get("ot_iters", 50))
+        out["ot"] = ot_loss(student_x0[:, 0, :, dims], teacher_x0[:, 0, :, dims], k, ot or OTConfig())
     else:
         out["ot"] = torch.zeros((), device=student_x0.device)
     if cons_pred is not None and cfg.get("lambda_cons", 0.0) > 0:

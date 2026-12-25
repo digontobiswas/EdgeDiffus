@@ -27,6 +27,9 @@ eval:
   batch_size: 4
   max_batches: 2
 
+ot:
+  iters: 20
+
 distill:
   k: 3
   batch_size: 4
@@ -41,8 +44,6 @@ distill:
   ego_weight: 1.0
   neighbor_weight: 0.5
   lambda_ot: 0.5
-  ot_eps: 0.05
-  ot_iters: 20
   ot_on_xy_only: true
   lambda_cons: 0.1
   log_every: 1
@@ -61,7 +62,6 @@ ptq:
   smooth_alpha: 0.5
   svd_rank: 4
   matmul_bits: null
-  keep_fp: []
 
 mixed:
   scheme: smoothquant
@@ -79,6 +79,9 @@ mixed:
   resolution: 500
   budgets:
     - {name: bops_w4a8, kind: bops, ref_w: 4, ref_a: 8, ratio: 1.0}
+    - {name: bops_w4a4_r125, kind: bops, ref_w: 4, ref_a: 4, ratio: 1.25}
+    - {name: mem_w4_r125, kind: memory, ref_w: 4, ref_a: 8, ratio: 1.25}
+    - {name: bops_w4a4_tight, kind: bops, ref_w: 4, ref_a: 4, ratio: 1.0}
   criteria: [safety, mse]
 
 qat:
@@ -101,8 +104,6 @@ qat:
   grad_clip: 1.0
   lambda_d: 0.5
   lambda_s: 0.05
-  ot_eps: 0.05
-  ot_iters: 20
   traj_kind: l2
   ego_weight: 1.0
   neighbor_weight: 0.5
