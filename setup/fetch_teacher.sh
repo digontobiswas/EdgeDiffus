@@ -11,7 +11,7 @@ for f in args.json model.pth; do
         echo "present: $TEACHER_DIR/$f"
     else
         echo "downloading $f"
-        wget -c -q --show-progress -O "$TEACHER_DIR/$f.part" "$BASE/$f"
+        wget -c --progress=dot:giga -O "$TEACHER_DIR/$f.part" "$BASE/$f"
         mv "$TEACHER_DIR/$f.part" "$TEACHER_DIR/$f"
     fi
 done

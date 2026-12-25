@@ -58,7 +58,7 @@ for a in $MISSING; do
     dest=$(dest_for "$a")
     echo
     echo "== $a -> $dest"
-    wget -c -q --show-progress -O "$DL/$a" "$URL/$a"
+    wget -c --progress=dot:giga -O "$DL/$a" "$URL/$a"
     tmp="$DL/extract_${a%.zip}"
     rm -rf "$tmp" && mkdir -p "$tmp" "$dest"
     unzip -q -o "$DL/$a" -d "$tmp"
